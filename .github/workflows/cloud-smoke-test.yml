@@ -1,0 +1,76 @@
+name: Cloud Toolchain Smoke Test
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/cloud-smoke-test.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloud-smoke-test
+  cancel-in-progress: true
+
+jobs:
+  piper-ffmpeg-smoke-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install FFmpeg and Piper
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          python -m pip install --upgrade pip
+          python -m pip install piper-tts
+
+      - name: Download the selected English voice
+        run: |
+          mkdir -p build/voice build/output
+          curl --fail --location --retry 3 \
+            "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/joe/medium/en_US-joe-medium.onnx" \
+            --output build/voice/en_US-joe-medium.onnx
+          curl --fail --location --retry 3 \
+            "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/joe/medium/en_US-joe-medium.onnx.json" \
+            --output build/voice/en_US-joe-medium.onnx.json
+          test -s build/voice/en_US-joe-medium.onnx
+          test -s build/voice/en_US-joe-medium.onnx.json
+
+      - name: Generate a sample narration with Piper
+        run: |
+          printf '%s\n' "This is a cloud production test. We are testing narration, video rendering, and artifact delivery. No video will be published." \
+            | piper \
+                --model build/voice/en_US-joe-medium.onnx \
+                --config build/voice/en_US-joe-medium.onnx.json \
+                --output_file build/output/piper-test.wav
+          test -s build/output/piper-test.wav
+
+      - name: Render a short MP4 test card with FFmpeg
+        run: |
+          ffmpeg -y \
+            -f lavfi -i "color=c=0x101522:s=1280x720:r=25:d=30" \
+            -i build/output/piper-test.wav \
+            -vf "drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf:text='GEOVIDEOFACTORY CLOUD TEST':fontcolor=white:fontsize=42:x=(w-text_w)/2:y=(h-text_h)/2-30,drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf:text='Piper TTS + FFmpeg':fontcolor=0x9FB4D0:fontsize=28:x=(w-text_w)/2:y=(h-text_h)/2+35" \
+            -c:v libx264 -pix_fmt yuv420p -c:a aac -b:a 128k \
+            -shortest build/output/cloud-smoke-test.mp4
+          ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 \
+            build/output/cloud-smoke-test.mp4
+
+      - name: Save test outputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: cloud-smoke-test
+          path: |
+            build/output/piper-test.wav
+            build/output/cloud-smoke-test.mp4
+          if-no-files-found: error
+          retention-days: 3
